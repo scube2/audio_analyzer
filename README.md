@@ -103,7 +103,9 @@ release\audio_analyzer.exe 曲子.mp3 --dump out.csv  不开窗口，导出逐�
 
 ## 编译与更新
 
-环境：Windows 10/11、PowerShell，以及 MinGW-w64 / TDM-GCC 的 `g++`（C++11）。
+运行环境：Windows 7 SP1 及以上（推荐 Windows 10 / 11）。程序使用 Media Foundation 解码与编码；Windows 7 需具备系统 Media Foundation 组件，部分编码器的可用性取决于系统版本，缺失时保存对应格式会失败并提示。
+
+编译环境：Windows + PowerShell，以及 MinGW-w64 / TDM-GCC 的 `g++`（C++11）。
 
 ```bat
 build.bat
