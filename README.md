@@ -1,6 +1,6 @@
 # 音频分析器（audio_analyzer）
 
-> **简介（100 字以内）**：Windows 音频分析器：以 1 ms/帧解析频谱、主导频率、加权近似频率与响度，支持流式播放、变速不变调，以及改分量、插无声、改响度和导出 WAV/MP3/M4A。
+> **简介**：Windows 音频分析器：以 1 ms/帧解析频谱、主导频率、加权近似频率与响度，支持流式播放、变速不变调，以及改分量、插无声、改响度和导出 WAV/MP3/M4A。
 
 Windows 桌面端的音频时间线分析 / 编辑工具：把音频解码成固定 **1 ms 一帧（1000 帧/秒）**，逐帧展示频谱、主导频率、加权近似频率与响度，并可在内存里修改音频后保存为 WAV / MP3 / M4A（AAC）。纯 Win32 + C++，不依赖第三方库。
 
@@ -9,8 +9,9 @@ Windows 桌面端的音频时间线分析 / 编辑工具：把音频解码成固
 ## 下载与更新
 
 - 直接使用：打开 [最新 Release](https://github.com/scube2/audio_analyzer/releases/latest)，下载 `audio_analyzer-win64.zip`，解压后运行 `audio_analyzer.exe`（`audio_core.dll` 必须与 exe 同目录）。
+- 固定最新版直链：`https://github.com/scube2/audio_analyzer/releases/latest/download/audio_analyzer-win64.zip`。
 - 更新：下载最新 Release 压缩包，解压并覆盖旧文件即可，不需要自行编译。
-- 源码位于 `src\`，已编译程序位于 `release\`。
+- 仓库内只放源码（`src\`）、已编译程序（`release\`）、README、许可证与构建脚本；每次更新的压缩包上传到 GitHub Releases，不提交进仓库。
 
 ## 目录结构
 
@@ -101,19 +102,33 @@ release\audio_analyzer.exe                          弹出文件选择框
 release\audio_analyzer.exe 曲子.mp3 --dump out.csv  不开窗口，导出逐帧 CSV
 ```
 
-## 编译与更新
+## 运行与编译环境
 
-运行环境：Windows 7 SP1 及以上（推荐 Windows 10 / 11）。程序使用 Media Foundation 解码与编码；Windows 7 需具备系统 Media Foundation 组件，部分编码器的可用性取决于系统版本，缺失时保存对应格式会失败并提示。
+- 运行环境：Windows 7 SP1 及以上（推荐 Windows 10 / 11）。程序使用 Media Foundation 解码与编码；Windows 7 需具备系统 Media Foundation 组件，部分编码器的可用性取决于系统版本，缺失时保存对应格式会失败并提示。
+- 编译环境：Windows + PowerShell，以及 MinGW-w64 / TDM-GCC 的 `g++`（C++11）。
 
-编译环境：Windows + PowerShell，以及 MinGW-w64 / TDM-GCC 的 `g++`（C++11）。
+## 编译
 
 ```bat
 build.bat
 ```
 
-脚本先编译 `src\audio_core\audio_core.cpp` 为 `release\audio_core.dll`，再编译 `src\audio_analyzer.cpp` 并链接生成 `release\audio_analyzer.exe`。`audio_core.dll` 必须与 exe 放在同一目录。MP3 保存使用系统自带的 Media Foundation MP3 编码器，M4A 保存使用 Media Foundation AAC 编码器，无需额外安装编码库。
+脚本先编译 `src\audio_core\audio_core.cpp` 为 `release\audio_core.dll`，再编译 `src\audio_analyzer.cpp` 并链接生成 `release\audio_analyzer.exe`。`audio_core.dll` 必须与 exe 放在同一目录。MP3 保存使用系统自带的 Media Foundation MP3 编码器，M4A 保存使用 Media Foundation AAC 编码器，无需额外安装编码库。构建前请先关闭正在运行的 `audio_analyzer.exe`。
 
-发布更新：运行 `build.bat` 重新生成 `release\` 下的程序，把 `audio_analyzer.exe`、`audio_core.dll`、`README.md`、`LICENSE` 打包为 `audio_analyzer-win64.zip`，然后在 GitHub 仓库的 **Releases → Create a new release** 中上传该压缩包并发布即可。
+## 发布更新（维护者）
+
+仓库中只保留源码、编译好的程序和说明文档；新的可执行包通过 GitHub Releases 分发。每次更新按以下流程操作：
+
+1. 修改源码后运行 `build.bat`，生成新的 `release\audio_analyzer.exe` 与 `release\audio_core.dll`。
+2. 将 `release\audio_analyzer.exe`、`release\audio_core.dll`、`README.md`、`LICENSE` 一起压缩为 `audio_analyzer-win64.zip`，压缩包内不要多套一层文件夹。
+3. 提交并推送源码、README 和新的 `release\` 文件：
+   ```bat
+   git add .
+   git commit -m "更新说明"
+   git push
+   ```
+4. 打开 GitHub 仓库右侧的 **Releases → Create a new release**：Tag 填一个日期（例如 `2026.12.20`），Title 填 `音频分析器`，把 `audio_analyzer-win64.zip` 拖入 **Attach binaries**，勾选 **Set as the latest release**，然后点击 **Publish release**。
+5. 以后每次都把附件命名为 `audio_analyzer-win64.zip`；固定直链 `https://github.com/scube2/audio_analyzer/releases/latest/download/audio_analyzer-win64.zip` 会自动指向最新一次发布的压缩包。右侧的 **Packages** 用于 npm / Docker 等包管理，本项目不使用，保持 `No packages published` 即可。
 
 ## 许可证
 
