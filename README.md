@@ -6,12 +6,18 @@ Windows 桌面端的音频时间线分析 / 编辑工具：把音频解码成固
 
 支持 mp3 / wav / m4a / wma / flac / aac / ogg 等系统解码器能解的格式（不只分析 mp3）。窗口标题显示为“文件名 - 音频分析器”。
 
+## 下载与更新
+
+- 直接使用：打开 [最新 Release](https://github.com/scube2/audio_analyzer/releases/latest)，下载 `audio_analyzer-win64.zip`，解压后运行 `audio_analyzer.exe`（`audio_core.dll` 必须与 exe 同目录）。
+- 更新：下载最新 Release 压缩包，解压并覆盖旧文件即可，不需要自行编译。
+- 源码位于 `src\`，已编译程序位于 `release\`。
+
 ## 目录结构
 
 ```text
 audio_analyzer/
 ├─ README.md                 项目说明
-├─ UPDATE.md                 更新方式说明（修改源码、构建、发布流程）
+├─ LICENSE                   MIT 许可证
 ├─ build.bat / build.ps1     一键编译脚本
 ├─ src/
 │  ├─ audio_analyzer.cpp     主程序：Win32 界面、分析视图、播放、编辑
@@ -105,7 +111,7 @@ build.bat
 
 脚本先编译 `src\audio_core\audio_core.cpp` 为 `release\audio_core.dll`，再编译 `src\audio_analyzer.cpp` 并链接生成 `release\audio_analyzer.exe`。`audio_core.dll` 必须与 exe 放在同一目录。MP3 保存使用系统自带的 Media Foundation MP3 编码器，M4A 保存使用 Media Foundation AAC 编码器，无需额外安装编码库。
 
-修改源码、重新构建、验证与发布到 GitHub 的完整流程见 [UPDATE.md](UPDATE.md)。
+发布更新：运行 `build.bat` 重新生成 `release\` 下的程序，把 `audio_analyzer.exe`、`audio_core.dll`、`README.md`、`LICENSE` 打包为 `audio_analyzer-win64.zip`，然后在 GitHub 仓库的 **Releases → Create a new release** 中上传该压缩包并发布即可。
 
 ## 许可证
 
