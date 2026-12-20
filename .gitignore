@@ -1,0 +1,15 @@
+# 构建临时文件
+build_tmp/
+*.o
+*.a
+*.obj
+*.pdb
+*.log
+*.tmp
+
+# 编辑器 / 系统
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
