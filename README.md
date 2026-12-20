@@ -115,21 +115,6 @@ build.bat
 
 脚本先编译 `src\audio_core\audio_core.cpp` 为 `release\audio_core.dll`，再编译 `src\audio_analyzer.cpp` 并链接生成 `release\audio_analyzer.exe`。`audio_core.dll` 必须与 exe 放在同一目录。MP3 保存使用系统自带的 Media Foundation MP3 编码器，M4A 保存使用 Media Foundation AAC 编码器，无需额外安装编码库。构建前请先关闭正在运行的 `audio_analyzer.exe`。
 
-## 发布更新（维护者）
-
-仓库中只保留源码、编译好的程序和说明文档；新的可执行包通过 GitHub Releases 分发。每次更新按以下流程操作：
-
-1. 修改源码后运行 `build.bat`，生成新的 `release\audio_analyzer.exe` 与 `release\audio_core.dll`。
-2. 将 `release\audio_analyzer.exe`、`release\audio_core.dll`、`README.md`、`LICENSE` 一起压缩为 `audio_analyzer-win64.zip`，压缩包内不要多套一层文件夹。
-3. 提交并推送源码、README 和新的 `release\` 文件：
-   ```bat
-   git add .
-   git commit -m "更新说明"
-   git push
-   ```
-4. 打开 GitHub 仓库右侧的 **Releases → Create a new release**：Tag 填一个日期（例如 `2026.12.20`），Title 填 `音频分析器`，把 `audio_analyzer-win64.zip` 拖入 **Attach binaries**，勾选 **Set as the latest release**，然后点击 **Publish release**。
-5. 以后每次都把附件命名为 `audio_analyzer-win64.zip`；固定直链 `https://github.com/scube2/audio_analyzer/releases/latest/download/audio_analyzer-win64.zip` 会自动指向最新一次发布的压缩包。右侧的 **Packages** 用于 npm / Docker 等包管理，本项目不使用，保持 `No packages published` 即可。
-
 ## 许可证
 
 本项目原创代码、构建脚本与文档以 MIT 许可证开源，详见 [LICENSE](LICENSE)。`release\audio_core.dll` 由本仓库 `src\audio_core\` 编译而来，适用于同一许可证。
