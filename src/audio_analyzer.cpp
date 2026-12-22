@@ -223,7 +223,10 @@ struct HistoryState {
     std::vector<int> compOffsets;
     std::wstring label;             // 产生这份状态的操作名（预留显示用）
     unsigned long long fpA, fpB;    // v16：该状态 PCM 内容的 128 位指纹
-    HistoryState() : fpA(0), fpB(0) {}
+    // 音频格式（采样率 / 声道数）与由此派生的分析参数：格式调整也要能撤销 / 重做
+    UINT32 sampleRate, channels;
+    int frameLen, hop;
+    HistoryState() : fpA(0), fpB(0), sampleRate(0), channels(0), frameLen(0), hop(0) {}
 };
 
 struct App {
@@ -271,6 +274,7 @@ struct App {
     bool editMode;          // 编辑模式（Ctrl+E 或状态栏按钮切换）；只有在这个模式下才能选择与编辑
     RECT rcEditBtn, rcSaveBtn, rcSaveAsBtn;   // 状态栏里的“编辑模式”按钮、“保存”按钮与“另存为…”按钮
     RECT rcBtnComp, rcBtnIns, rcBtnLoud;  // 编辑模式的三个“打开修改界面”按钮（改分量… / 插无声… / 改响度…）
+    RECT rcBtnFmt;                        // 编辑模式的“音频格式…”按钮（采样率 / 声道数）
     int dragMode;           // 拖动时的模式：0 = 普通左键定位，1 = Ctrl+左键 选单帧，2 = Ctrl+Shift+左键 选一段
     int swallowChar;        // 用键盘打开输入框后，吞掉随之而来的那一个 WM_CHAR（回车 / Tab）
     std::vector<HistoryState> history;  // 撤销历史：history[histIdx] = 当前状态，history[0] = 根音频
@@ -319,7 +323,7 @@ struct App {
     int avgMode;                 // 加权近似频率条纵轴：0 = 线性，1 = 曲线，默认 1 曲线
 
     App()
-        : hwnd(nullptr), sr(44100), frameLen(2048), hop(441), nFrames(0),
+        : hwnd(nullptr), sr(44000), frameLen(1024), hop(44), nFrames(0),
           playerOK(false), playing(false), paused(false), curTime(0.0), speed(1.0),
           domN(270.0), dragEdit(0), dragResumePlay(false), vertCenterDx(0),
           specCtlLeft(0), insCount(1.0), loudCtlLeft(0), loudDb(3.0), selComp(-1), selCompFrame(-1), selA(-1), selB(-1),
@@ -352,6 +356,7 @@ struct App {
         memset(&rcBtnComp, 0, sizeof(rcBtnComp));
         memset(&rcBtnIns, 0, sizeof(rcBtnIns));
         memset(&rcBtnLoud, 0, sizeof(rcBtnLoud));
+        memset(&rcBtnFmt, 0, sizeof(rcBtnFmt));
         for (int i = 0; i < 64; i++) brPitch[i] = brLoud[i] = nullptr;
     }
 };
@@ -1564,7 +1569,7 @@ static void DrawStripFrames(HDC dc, const View& v) {
     int ncomp = ready ? (g.compOffsets[fi + 1] - g.compOffsets[fi]) : 0;
     char buf[128];
     if (ready) {
-        snprintf(buf, sizeof buf, " · 帧 #%d @ %s · %d 个分量", fi + 1, TimeStr(TimeOfFrameD((double)fi), 2).c_str(), ncomp);
+        snprintf(buf, sizeof buf, " · 帧 #%d @ %s · %d 分量", fi + 1, TimeStr(TimeOfFrameD((double)fi), 2).c_str(), ncomp);
     } else if (fi >= 0) {
         snprintf(buf, sizeof buf, " · 帧 #%d 尚未分析到", fi + 1);
     } else {
@@ -1575,7 +1580,7 @@ static void DrawStripFrames(HDC dc, const View& v) {
         int sa = g.selA < g.selB ? g.selA : g.selB;
         int sb = g.selA < g.selB ? g.selB : g.selA;
         char sbuf[96];
-        snprintf(sbuf, sizeof sbuf, " · 选区 帧 #%d–#%d（%d 帧）", sa + 1, sb + 1, sb - sa + 1);
+        snprintf(sbuf, sizeof sbuf, " · 选区 #%d–#%d（%d 帧）", sa + 1, sb + 1, sb - sa + 1);
         t1 += W(sbuf);
     }
     int t1Right = v.rcSpec.right - 6;
@@ -1601,8 +1606,8 @@ static void DrawStripFrames(HDC dc, const View& v) {
 
     // 加权近似频率标题带：Σ(频率×强度)/Σ强度；纵轴默认曲线（n 与主导频率条共用），N 切换
     const wchar_t* tA = (g.avgMode == 1)
-        ? L"加权近似频率 WEIGHTED FREQ = Σ(频率×强度) / Σ强度 · 曲线纵轴（单位 n 同上）· N 切换"
-        : L"加权近似频率 WEIGHTED FREQ = Σ(频率×强度) / Σ强度 · 线性纵轴 0–2000 Hz · N 切换";
+        ? L"加权近似频率 WEIGHTED FREQ · 曲线纵轴（单位 n 同上）· N 切换"
+        : L"加权近似频率 WEIGHTED FREQ · 线性纵轴 0–2000 Hz · N 切换";
     DrawTextClip(dc, g.fontSmall, RGB(103, 232, 249), v.plotX0 + 8, v.rcAvg.top + 5, tA, v.rcAvg.right - 6);
 
     int tLoudRight = v.rcLoud.right - 6;
@@ -1785,6 +1790,8 @@ static void DrawHeader(HDC dc, const View& v) {
     if (g.nFrames > 0 && g.audio.sampleRate > 0) {
         snprintf(b, sizeof b, "%u Hz · %u 声道 · 时长 %s · %.0f 帧/秒 · 共 %d 帧",
                  g.audio.sampleRate, g.audio.channels, TimeStr(g.audio.Duration(), 2).c_str(), FramesPerSec(), g.nFrames);
+    } else if ((int)g.loadStage >= 2) {
+        snprintf(b, sizeof b, "空音频 · 0 帧 · Ctrl+O 打开文件 / Ctrl+E 编辑从零制作");
     } else {
         snprintf(b, sizeof b, "正在读取音频…");
     }
@@ -1803,6 +1810,7 @@ static void DrawHeader(HDC dc, const View& v) {
 // 播放头：白色竖线只画在“主导频率”“响度”两条时间线上（不进入选中帧频谱条）；
 // 位置由 curTime 连续换算，拖动时随指针平滑移动。
 static void DrawPlayhead(HDC dc, const View& v) {
+    if (g.nFrames <= 0) return;
     double fd = FrameOfTimeD(g.curTime);
     int x = (int)floor(v.plotX0 + (fd - g.scrollFrame) * g.zoom + 0.5);
     if (x < v.plotX0 - 2 || x > v.plotX1 + 2) return;
@@ -1833,6 +1841,10 @@ static void DrawStatusButton(HDC dc, const RECT& r, const wchar_t* txt, bool on)
 
 // v13：状态栏信息文字（时间 / 主导频率 / 加权频率 / 响度 / 帧号）。音频复杂时这一行很长
 static std::wstring BuildStatusText() {
+    if (g.nFrames <= 0) {
+        if ((int)g.loadStage >= 2) return L"空音频（0 帧） · Ctrl+O 打开文件 / Ctrl+E 编辑从零制作";
+        return L"正在准备…";
+    }
     char b[256];
     snprintf(b, sizeof b, "%s / %s", TimeStr(g.curTime, 2).c_str(), TimeStr(g.audio.Duration(), 2).c_str());
     std::wstring s = L"时间 " + W(b) + L"    ";
@@ -1874,12 +1886,19 @@ static int StatusTextRight(int W) {
     #define AAR_TAKE_STATUS_RECT(rc) do { \
         if ((rc).right > (rc).left && (rc).left - 12 < right) right = (rc).left - 12; \
     } while (0)
-    AAR_TAKE_STATUS_RECT(g.rcSaveBtn);
-    AAR_TAKE_STATUS_RECT(g.rcSaveAsBtn);
-    AAR_TAKE_STATUS_RECT(g.rcEditBtn);
-    AAR_TAKE_STATUS_RECT(g.rcBtnComp);
-    AAR_TAKE_STATUS_RECT(g.rcBtnIns);
-    AAR_TAKE_STATUS_RECT(g.rcBtnLoud);
+    if (g.rcEditBtn.right > g.rcEditBtn.left) {
+        AAR_TAKE_STATUS_RECT(g.rcEditBtn);
+        if (g.nFrames > 0) {
+            AAR_TAKE_STATUS_RECT(g.rcSaveBtn);
+            AAR_TAKE_STATUS_RECT(g.rcSaveAsBtn);
+        }
+        if (g.editMode) {
+            AAR_TAKE_STATUS_RECT(g.rcBtnComp);
+            AAR_TAKE_STATUS_RECT(g.rcBtnIns);
+            AAR_TAKE_STATUS_RECT(g.rcBtnLoud);
+            AAR_TAKE_STATUS_RECT(g.rcBtnFmt);
+        }
+    }
     if (g.rcSpeedEdit.right > g.rcSpeedEdit.left) {
         int labLeft = g.rcSpeedEdit.left - 40;
         if (labLeft - 8 < right) right = labLeft - 8;
@@ -1950,15 +1969,18 @@ static void DrawStatus(HDC dc, const View& v) {
         FillCol(dc, q.thumb, g.brStatusThumb);
     }
 
-    // v8：状态栏里的“另存…”与“编辑模式”按钮（编辑模式开启时按钮亮黄）
-    if (g.rcSaveBtn.right > g.rcSaveBtn.left) {
-        DrawStatusButton(dc, g.rcSaveBtn, L"保存", false);
-        DrawStatusButton(dc, g.rcSaveAsBtn, L"另存为…", false);
+    // v8：状态栏里的“另存…”与“编辑模式”按钮（编辑模式开启时按钮亮黄）；空音频也能进入编辑模式从零制作，保存按钮等有帧后再显示
+    if (g.rcEditBtn.right > g.rcEditBtn.left) {
+        if (g.nFrames > 0) {
+            DrawStatusButton(dc, g.rcSaveBtn, L"保存", false);
+            DrawStatusButton(dc, g.rcSaveAsBtn, L"另存为…", false);
+        }
         DrawStatusButton(dc, g.rcEditBtn, g.editMode ? L"编辑模式:开" : L"编辑模式:关", g.editMode);
         if (g.editMode && g.rcBtnLoud.right > g.rcBtnLoud.left) {
             DrawStatusButton(dc, g.rcBtnComp, L"改分量…", false);
             DrawStatusButton(dc, g.rcBtnIns,  L"插无声…", false);
             DrawStatusButton(dc, g.rcBtnLoud, L"改响度…", false);
+            DrawStatusButton(dc, g.rcBtnFmt,  L"音频格式…", false);
         }
     }
 
@@ -2012,6 +2034,20 @@ static void Render(HDC dc, int W, int H) {
     DrawLoudBars(dc, v);
     DrawFrameSelection(dc, v);
     DrawStripFrames(dc, v);
+    // 空音频（启动初始状态 / 未打开文件）：在视图区中央给出引导
+    if (g.nFrames <= 0 && (int)g.loadStage >= 2) {
+        int cx = (v.plotX0 + v.plotX1) / 2;
+        int cy = (v.viewTop + v.viewBottom) / 2;
+        const wchar_t* t1 = L"空音频（0 帧）";
+        int w1 = TextW(dc, g.fontTitle, t1);
+        DrawTextAt(dc, g.fontTitle, RGB(150, 172, 198), cx - w1 / 2, cy - 44, t1);
+        const wchar_t* t2 = L"按 Ctrl+O 打开音频文件";
+        int w2 = TextW(dc, g.fontUI, t2);
+        DrawTextAt(dc, g.fontUI, RGB(110, 132, 156), cx - w2 / 2, cy + 2, t2);
+        const wchar_t* t3 = L"或按 Ctrl+E 进入编辑模式，用“插无声…”/ Ctrl+I 从零制作";
+        int w3 = TextW(dc, g.fontSmall, t3);
+        DrawTextAt(dc, g.fontSmall, RGB(110, 132, 156), cx - w3 / 2, cy + 30, t3);
+    }
     RestoreDC(dc, saved);
 
     saved = SaveDC(dc);
@@ -2361,7 +2397,15 @@ static PcmFp128 PcmFpCompute(const std::vector<int16_t>& p, int ch) {
 }
 static inline void PcmFpAdd(PcmFp128 x) { g.fpA += x.a; g.fpB += x.b; }
 static inline void PcmFpSub(PcmFp128 x) { g.fpA -= x.a; g.fpB -= x.b; }
-static void PcmFpSyncModified() { g.modified = (g.fpA != g.rootFpA || g.fpB != g.rootFpB); }
+static void PcmFpSyncModified() {
+    bool diff = (g.fpA != g.rootFpA || g.fpB != g.rootFpB);
+    // 空音频改格式时 PCM 指纹不变，但格式本身属于工程状态，同样应显示 *
+    if (!diff && !g.history.empty()) {
+        const HistoryState& root = g.history[0];
+        if (g.audio.sampleRate != root.sampleRate || g.audio.channels != root.channels) diff = true;
+    }
+    g.modified = diff;
+}
 // 与区间样本 [lo, hi] 有关的全部项：区间内每个样本 + 涉及这些样本的所有相邻对（含边界对 lo-1 与 hi）
 static PcmFp128 PcmRangeTerms(const std::vector<int16_t>& p, long long lo, long long hi) {
     PcmFp128 s;
@@ -2396,6 +2440,10 @@ static void HistoryInit() {
     s.comps = g.comps;
     s.compOffsets = g.compOffsets;
     s.label = L"原始音频";
+    s.sampleRate = g.audio.sampleRate;
+    s.channels = g.audio.channels;
+    s.frameLen = g.frameLen;
+    s.hop = g.hop;
     PcmFp128 root = PcmFpCompute(g.audio.pcm, (int)g.audio.channels);
     g.fpA = root.a; g.fpB = root.b;
     g.rootFpA = root.a; g.rootFpB = root.b;
@@ -2417,6 +2465,10 @@ static void HistoryPush(const wchar_t* label) {
     s.compOffsets = g.compOffsets;
     s.label = label ? label : L"";
     s.fpA = g.fpA; s.fpB = g.fpB;
+    s.sampleRate = g.audio.sampleRate;
+    s.channels = g.audio.channels;
+    s.frameLen = g.frameLen;
+    s.hop = g.hop;
     g.history.push_back(s);
     g.histIdx = (int)g.history.size() - 1;
     // 内存控制：从 history[1]（最老的非根快照）开始丢，但绝不丢当前状态，也绝不丢根快照
@@ -2438,19 +2490,30 @@ static void HistoryRestore(int idx) {
     BoxEndEdit(g.freqBox); BoxEndEdit(g.dbBox); BoxEndEdit(g.loudBox);
     const HistoryState& s = g.history[(size_t)idx];
     g.audio.pcm = s.pcm;
+    g.audio.sampleRate = s.sampleRate;
+    g.audio.channels = s.channels;
+    g.sr = (int)s.sampleRate;
+    g.frameLen = s.frameLen;
+    g.hop = s.hop;
     g.frames = s.frames;
     g.comps = s.comps;
     g.compOffsets = s.compOffsets;
     g.nFrames = (int)g.frames.size();
-    if (g.nFrames < 1) g.nFrames = 1;
     g.framesReady = g.nFrames;
-    g.playerOK = OpenPlayer();
+    if (g.nFrames > 0) {
+        g.playerOK = OpenPlayer();
+    } else {
+        g.playerOK = false;
+        g.curTime = 0.0;
+    }
     g.histIdx = idx;
     g.selComp = -1; g.selCompFrame = -1; g.selA = g.selB = -1;
-    int fi = CurrentFrameIndex();
-    if (fi < 0) fi = 0;
-    if (fi > g.nFrames - 1) g.curTime = TimeOfFrameD((double)(g.nFrames - 1));
-    if (g.curTime < 0.0) g.curTime = 0.0;
+    if (g.nFrames > 0) {
+        int fi = CurrentFrameIndex();
+        if (fi < 0) fi = 0;
+        if (fi > g.nFrames - 1) g.curTime = TimeOfFrameD((double)(g.nFrames - 1));
+        if (g.curTime < 0.0) g.curTime = 0.0;
+    }
     ClampScroll(); ClampVScroll(); UpdateScrollBars();
     g.fpA = s.fpA; g.fpB = s.fpB;
     PcmFpSyncModified();
@@ -2460,9 +2523,11 @@ static void HistoryRestore(int idx) {
 
 // 进入 / 退出编辑模式：退出时提交所有输入框并清掉所有选择
 static void ToggleEditMode() {
+    if ((int)g.loadStage < 2 || g.audio.channels <= 0) return;   // 空音频（0 帧）也允许进入编辑模式，从零制作音频
     CommitAllEdits();
     g.editMode = !g.editMode;
     if (g.rcBtnComp.right > g.rcBtnComp.left) memset(&g.rcBtnComp, 0, sizeof(g.rcBtnComp));
+    if (g.rcBtnFmt.right > g.rcBtnFmt.left) memset(&g.rcBtnFmt, 0, sizeof(g.rcBtnFmt));
     if (g.editMode) {
         g.selComp = -1; g.selCompFrame = -1;
         g.selA = g.selB = -1;
@@ -2921,6 +2986,16 @@ static bool DoSaveAs() {
         MessageBoxW(g.hwnd, (L"保存失败：" + err).c_str(), L"另存为", MB_ICONERROR);
         return false;
     }
+    // 空音频从零制作后第一次保存：把这个文件当作当前项目（之后 Ctrl+S 直接写回它，标题显示保存后的文件名）
+    if (g.filePath.empty()) {
+        g.filePath = path;
+        size_t k2 = path.find_last_of(L"\\/");
+        g.fileName = (k2 == std::wstring::npos) ? path : path.substr(k2 + 1);
+        g.rootFpA = g.fpA; g.rootFpB = g.fpB;
+        PcmFpSyncModified();
+        UpdateWindowTitle();
+        if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+    }
     return true;
 }
 
@@ -2955,6 +3030,7 @@ struct LoadParams {
     LONG gen;
 };
 static volatile LONG g_loadGen = 0;
+static void InitEmptyAudioState();
 
 // 停掉当前播放 / 旧加载线程，清空当前音频（含历史、剪贴板、* 标识），再起线程加载新文件
 static void StartLoadNewFile(const std::wstring& path) {
@@ -2976,7 +3052,7 @@ static void StartLoadNewFile(const std::wstring& path) {
     g.importedPaths.clear();
     g.audio = AudioData();
     g.frames.clear(); g.comps.clear(); g.compOffsets.clear();
-    g.nFrames = 0; g.sr = 44100; g.frameLen = 2048; g.hop = 441;
+    g.nFrames = 0; g.sr = 44000; g.frameLen = 1024; g.hop = 44;
     g.framesReady = 0; g.loadStage = 0; g.loadPermille = 0; g.loadOk = false; g.loadErr.clear();
     g.curTime = 0.0; g.vScroll = 0; g.zoom = 1.0; g.scrollFrame = 0.0;
     g.autoFollow = false; g.userZoomed = false;      // 自动跟随默认关
@@ -2998,7 +3074,10 @@ static void StartLoadNewFile(const std::wstring& path) {
         g.loadPermille = ok ? 1000 : (int)g.loadPermille;
         g.loadOk = ok;
         if (ok) { g.playerOK = OpenPlayer(); FitView(); UpdateScrollBars(); HistoryInit(); }
-        else if (g.hwnd) { MessageBoxW(g.hwnd, err.c_str(), L"音频分析器", MB_ICONERROR); }
+        else if (g.hwnd) {
+            MessageBoxW(g.hwnd, err.c_str(), L"音频分析器", MB_ICONERROR);
+            InitEmptyAudioState(); FitView(); UpdateScrollBars();
+        }
     }
     if (g.hwnd) {
         UpdateScrollBars();
@@ -3187,8 +3266,10 @@ static bool InsertFramesAt(int p, const std::vector<FrameInfo>& fr, const std::v
     if (p < 0) p = 0;
     if (p > g.nFrames) p = g.nFrames;
     const int ch = (int)g.audio.channels, hop = g.hop;
+    if (ch <= 0) return false;
     if (pcmSlice.size() != (size_t)cnt * hop * ch) return false;
     if (g.nFrames + cnt > 2000000) return false;       // 上限保护
+    if (g.compOffsets.size() < (size_t)g.nFrames + 1) g.compOffsets.assign((size_t)g.nFrames + 1, 0);
     int compsAt = g.compOffsets[p];
     int compsAdded = (int)cp.size();
     // 分量
@@ -3272,29 +3353,41 @@ static void CopyFrames(int f, int l) {
 }
 
 static void PasteAfter(int fi) {
-    if (g.clip.nFrames <= 0 || g.nFrames <= 0) return;
-    if (fi < 0) fi = 0;
-    if (fi > g.nFrames - 1) fi = g.nFrames - 1;
+    if (g.clip.nFrames <= 0) return;
+    int p;
+    if (g.nFrames <= 0) {
+        p = 0;
+    } else {
+        if (fi < 0) fi = 0;
+        if (fi > g.nFrames - 1) fi = g.nFrames - 1;
+        p = fi + 1;
+    }
     HaltPlayback();
-    if (InsertFramesAt(fi + 1, g.clip.frames, g.clip.comps, g.clip.offsets, g.clip.pcm)) {
-        RebuildAfterEdit(fi + 1);
+    if (InsertFramesAt(p, g.clip.frames, g.clip.comps, g.clip.offsets, g.clip.pcm)) {
+        RebuildAfterEdit(p);
         HistoryPush(L"粘贴帧");
     }
 }
 
 static void InsertSilentAfter(int fi, int count) {
-    if (g.nFrames <= 0 || count < 1) return;
+    if (count < 1 || g.audio.channels <= 0) return;
     if (count > 99999) count = 99999;
-    if (fi < 0) fi = 0;
-    if (fi > g.nFrames - 1) fi = g.nFrames - 1;
+    int p;
+    if (g.nFrames <= 0) {
+        p = 0;                                          // 空音频：从第 1 帧开始建立
+    } else {
+        if (fi < 0) fi = 0;
+        if (fi > g.nFrames - 1) fi = g.nFrames - 1;
+        p = fi + 1;
+    }
     HaltPlayback();
     const int ch = (int)g.audio.channels, hop = g.hop;
     std::vector<FrameInfo> fr((size_t)count, SilentFrame());
     std::vector<Comp> cp;
     std::vector<int> rel((size_t)count + 1, 0);
     std::vector<int16_t> pcm((size_t)count * hop * ch, 0);
-    if (InsertFramesAt(fi + 1, fr, cp, rel, pcm)) {
-        RebuildAfterEdit(fi + 1);
+    if (InsertFramesAt(p, fr, cp, rel, pcm)) {
+        RebuildAfterEdit(p);
         HistoryPush(L"插入无声帧");
     }
 }
@@ -3367,9 +3460,15 @@ static void FillInsertedFramesAnalysis(int p, int cnt) {
 }
 
 static void InsertAudioFileAfter(int fi) {
-    if (g.nFrames <= 0) return;
-    if (fi < 0) fi = 0;
-    if (fi > g.nFrames - 1) fi = g.nFrames - 1;
+    if (g.audio.channels <= 0) return;
+    int p;
+    if (g.nFrames <= 0) {
+        p = 0;                                          // 空音频：直接把文件内容作为整段音频
+    } else {
+        if (fi < 0) fi = 0;
+        if (fi > g.nFrames - 1) fi = g.nFrames - 1;
+        p = fi + 1;
+    }
     wchar_t buf[1024];
     buf[0] = 0;
     OPENFILENAMEW ofn;
@@ -3402,7 +3501,6 @@ static void InsertAudioFileAfter(int fi) {
     memcpy(&slice[0], ad.pcm.data(), ad.pcm.size() * sizeof(int16_t));
 
     HaltPlayback();
-    int p = fi + 1;
     std::vector<FrameInfo> fr((size_t)nFr, SilentFrame());   // 占位，插完立即用真实分析覆盖
     std::vector<Comp> cp;
     std::vector<int> rel((size_t)nFr + 1, 0);
@@ -3412,19 +3510,21 @@ static void InsertAudioFileAfter(int fi) {
     HistoryPush(L"插入音频文件");
 }
 
-// ---- 动作：检查/停止/提交输入框后执行（v8：全部只在编辑模式下可用） ----
-static bool EditReady() { return g.editMode && (int)g.loadStage >= 2 && g.nFrames > 0 && g.audio.channels > 0; }
+// ---- 动作：检查/停止/提交输入框后执行（v8：全部只在编辑模式下可用；空音频也可进入编辑模式从零制作） ----
+static bool EditReady() { return g.editMode && (int)g.loadStage >= 2 && g.audio.channels > 0; }
 
-// 撤销（Ctrl+Z）/ 重做（Ctrl+Shift+Z）
+static bool UndoReady() { return (int)g.loadStage >= 2 && g.audio.channels > 0 && !g.history.empty(); }
+
+// 撤销（Ctrl+Z）/ 重做（Ctrl+Shift+Z 或 Ctrl+Y）—— 不要求停留在编辑模式，已打开音频即可撤销历史编辑
 static void DoUndo() {
-    if (!EditReady()) return;
+    if (!UndoReady()) return;
     CommitAllEdits();
     if (g.histIdx <= 0) return;
     HistoryRestore(g.histIdx - 1);
 }
 
 static void DoRedo() {
-    if (!EditReady()) return;
+    if (!UndoReady()) return;
     CommitAllEdits();
     if (g.histIdx + 1 >= (int)g.history.size()) return;
     HistoryRestore(g.histIdx + 1);
@@ -3457,7 +3557,7 @@ static void SelRange(int& a, int& b) {
 }
 
 static void DoCopyFrames() {
-    if (!EditReady()) return;
+    if (!EditReady() || g.nFrames <= 0) return;
     CommitAllEdits();
     int a, b; SelRange(a, b);
     CopyFrames(a, b);
@@ -3477,7 +3577,7 @@ static void DoPasteFrames() {
 }
 
 static void DoDeleteFrames() {
-    if (!EditReady()) return;
+    if (!EditReady() || g.nFrames <= 0) return;
     CommitAllEdits();
     int a, b; SelRange(a, b);
     DeleteFrames(a, b);
@@ -3500,7 +3600,7 @@ static void DoInsertFile() {
 // v8：Delete 键按“选中的东西”决定删什么——有选中分量就删分量；否则有帧选区就删这段帧；
 // 什么都没选就什么也不做（防误删，想删帧必须先 Ctrl 选中）。
 static void DoDeleteKey() {
-    if (!EditReady()) return;
+    if (!EditReady() || g.nFrames <= 0) return;
     CommitAllEdits();
     int ci = -1;
     if (SelCompIdx(ci)) { DoDeleteComp(); return; }
@@ -3616,6 +3716,7 @@ static void InsCommit(bool apply) {
 // 复杂度：O(k)（k = 本次改动帧的样本/分量数）+ 一次播放器重建 + 一次撤销快照（历史机制同其它编辑）。
 static bool ApplyLoudnessRange(int f0, int f1, double db, const std::wstring& label, std::wstring& msg) {
     if (!EditReady()) { msg = L"请先进入编辑模式并打开音频。"; return false; }
+    if (g.nFrames <= 0) { msg = L"当前是空音频（0 帧），没有可调整响度的帧。"; return false; }
     if (db == 0.0) { msg = L"响度变化为 0 dB，没有改动。"; return false; }
     if (db < -60.0) db = -60.0;
     if (db > 24.0) db = 24.0;
@@ -3766,18 +3867,19 @@ static std::wstring DlgFmt(const wchar_t* fmt, ...) {
     return std::wstring(buf);
 }
 struct EditDlgCtx {
-    int kind;   // 0 改分量，1 插无声，2 改响度
+    int kind;   // 0 改分量，1 插无声，2 改响度，3 改音频格式（采样率 / 声道数）
     std::wstring title, hint;
     std::vector<std::wstring> labels, vals;
     std::vector<HWND> edits;
     HWND hintWnd, btnCur, btnSel, btnAll;
     int curFrame, sa, sb, nFrames;
     bool loudQuick;
+    int hintH;
     double r1, r2, r3;
     int ri;
     bool ok;
     EditDlgCtx() : kind(0), hintWnd(nullptr), btnCur(nullptr), btnSel(nullptr), btnAll(nullptr),
-                   curFrame(0), sa(-1), sb(-1), nFrames(0), loudQuick(false),
+                   curFrame(0), sa(-1), sb(-1), nFrames(0), loudQuick(false), hintH(44),
                    r1(0), r2(0), r3(0), ri(0), ok(false) {}
 };
 static EditDlgCtx* g_dlgCtx = nullptr;
@@ -3821,9 +3923,9 @@ static LRESULT CALLBACK EditDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         RECT rc; GetClientRect(hwnd, &rc);
         int W = rc.right;
         c->hintWnd = CreateWindowExW(0, L"STATIC", c->hint.c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT,
-                                     18, 14, W - 36, 36, hwnd, nullptr, nullptr, nullptr);
+                                     18, 12, W - 36, c->hintH, hwnd, nullptr, nullptr, nullptr);
         SendMessageW(c->hintWnd, WM_SETFONT, (WPARAM)f, TRUE);
-        int y = 58;
+        int y = 12 + c->hintH + 8;
         for (size_t i = 0; i < c->labels.size(); i++) {
             HWND lb = CreateWindowExW(0, L"STATIC", c->labels[i].c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                                       18, y, 140, 24, hwnd, nullptr, nullptr, nullptr);
@@ -3892,7 +3994,7 @@ static LRESULT CALLBACK EditDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     MessageBoxW(hwnd, L"插入帧数请输入 1 ~ 99999 的整数。", L"插无声", MB_OK | MB_ICONWARNING); return 0;
                 }
                 c->ri = cnt;
-            } else {
+            } else if (c->kind == 2) {
                 int f0 = 0, f1 = 0; double db = 0;
                 if (!ParseDlgI(c->edits[0], f0) || !ParseDlgI(c->edits[1], f1)) {
                     MessageBoxW(hwnd, L"起止帧请输入整数帧号（1 ms/帧）。", L"改响度", MB_OK | MB_ICONWARNING); return 0;
@@ -3905,6 +4007,15 @@ static LRESULT CALLBACK EditDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (f0 > f1) { MessageBoxW(hwnd, L"起始帧不能大于结束帧。", L"改响度", MB_OK | MB_ICONWARNING); return 0; }
                 c->ri = f0 * 1000000 + f1;   // 用 r1/r2/r3 更直观
                 c->r1 = f0; c->r2 = f1; c->r3 = db;
+            } else {
+                int sr = 0, ch = 0;
+                if (!ParseDlgI(c->edits[0], sr) || sr < 8000 || sr > 192000 || sr % 1000 != 0) {
+                    MessageBoxW(hwnd, L"采样率请输入 8000 ~ 192000 之间、且为 1000 整数倍的整数（如 44000 / 48000 / 96000）。\n本程序 1 帧严格等于 1 ms，所以采样率必须是 1000 的整数倍。", L"音频格式", MB_OK | MB_ICONWARNING); return 0;
+                }
+                if (!ParseDlgI(c->edits[1], ch) || ch < 1 || ch > 8) {
+                    MessageBoxW(hwnd, L"声道数请输入 1 ~ 8 的整数（1 = 单声道，2 = 立体声）。", L"音频格式", MB_OK | MB_ICONWARNING); return 0;
+                }
+                c->ri = sr; c->r2 = ch;
             }
             c->ok = true;
             DestroyWindow(hwnd);
@@ -3933,7 +4044,7 @@ static bool RunEditDialog(HWND owner, EditDlgCtx& ctx) {
         RegisterClassExW(&wc);
         reg = true;
     }
-    int Wd = 440, Ht = 58 + (int)ctx.labels.size() * 34 + (ctx.loudQuick ? 38 : 0) + 78;
+    int Wd = 440, Ht = 12 + (int)ctx.hintH + 8 + (int)ctx.labels.size() * 34 + (ctx.loudQuick ? 38 : 0) + 78;
     RECT wr = { 0, 0, Wd, Ht };
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRectEx(&wr, style, FALSE, WS_EX_DLGMODALFRAME);
@@ -3970,6 +4081,10 @@ static bool RunEditDialog(HWND owner, EditDlgCtx& ctx) {
 static void OpenCompEditDialog(bool focusDb) {
     if (!EditReady()) return;
     CommitAllEdits();
+    if (g.nFrames <= 0) {
+        MessageBoxW(g.hwnd, L"当前是空音频（0 帧）：请先点 [插无声…]（Shift+Insert）建立无声帧，或用 Ctrl+I 插入音频文件；建立帧后按 Insert 给当前帧加频率分量。", L"改分量", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     int fi = CurrentFrameIndex(), ci = -1;
     if (!SelCompIdx(ci) || fi < 0 || fi >= g.nFrames) {
         MessageBoxW(g.hwnd, L"请先在当前帧的频谱条上按住 Ctrl 用左键点选一个频率分量，再打开“改分量”。", L"改分量", MB_OK | MB_ICONINFORMATION);
@@ -3999,7 +4114,9 @@ static void OpenInsertSilentDialog() {
     EditDlgCtx ctx;
     ctx.kind = 1;
     ctx.title = L"插入无声帧（弹窗）";
-    ctx.hint = L"在当前帧后面插入指定数量的无声帧（1 帧 = 1 ms）。";
+    ctx.hint = (g.nFrames > 0)
+        ? L"在当前帧后面插入指定数量的无声帧（1 帧 = 1 ms）。"
+        : L"当前为空音频：确定后从第 1 帧开始插入指定数量的无声帧（1 帧 = 1 ms）。";
     ctx.labels.push_back(L"插入帧数"); ctx.vals.push_back(DlgFmt(L"%d", (int)floor(g.insCount + 0.5)));
     if (!RunEditDialog(g.hwnd, ctx)) return;
     g.insCount = (double)ctx.ri;
@@ -4009,6 +4126,10 @@ static void OpenInsertSilentDialog() {
 static void OpenLoudEditDialog() {
     if (!EditReady()) return;
     CommitAllEdits();
+    if (g.nFrames <= 0) {
+        MessageBoxW(g.hwnd, L"当前是空音频（0 帧）：请先插入无声帧或用 Ctrl+I 插入音频文件，再调整响度。", L"改响度", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     int fi = CurrentFrameIndex();
     if (fi < 0) fi = 0;
     int a = fi, b = fi;
@@ -4037,6 +4158,165 @@ static void OpenLoudEditDialog() {
         if (g.hwnd) MessageBoxW(g.hwnd, msg.c_str(), L"改变响度", MB_OK | MB_ICONINFORMATION);
     }
     if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------------------
+// 8.66 修改音频格式（采样率 / 声道数）
+//   - 采样率必须是 1000 的整数倍（ac_frame_params 用 hop = sr/1000，严格保持 1 帧 = 1 ms）
+//   - 重采样按帧数换算：原 n 帧 → 新 n 帧，时长不变；使用 Catmull-Rom 三次插值（与导入时一致）
+//   - 声道转换：多声道→单声道取全声道平均；多声道→立体声时偶声道混左、奇声道混右；
+//              单声道→多声道复制到所有声道；立体声→更多声道按 L/R 交替填充
+//   - 格式属于工程状态，进入撤销历史（Ctrl+Z 可还原 PCM、采样率、声道、分析结果和播放器）
+// ---------------------------------------------------------------------------
+static void CommitAllEdits();
+static int16_t PcmClampRound(double v) {
+    if (v > 32767.0) v = 32767.0;
+    if (v < -32768.0) v = -32768.0;
+    return (int16_t)floor(v + 0.5);
+}
+
+static std::vector<int16_t> ConvertPcmChannels(const std::vector<int16_t>& src, size_t nFrames, int oldCh, int newCh) {
+    if (oldCh == newCh) return src;
+    std::vector<int16_t> out(nFrames * (size_t)newCh);
+    for (size_t i = 0; i < nFrames; i++) {
+        const int16_t* s = &src[i * (size_t)oldCh];
+        int16_t* d = &out[i * (size_t)newCh];
+        if (newCh == 1) {
+            long long sum = 0;
+            for (int c = 0; c < oldCh; c++) sum += s[c];
+            d[0] = PcmClampRound((double)sum / oldCh);
+        } else if (newCh == 2 && oldCh > 2) {
+            long long sl = 0, sr = 0; int nl = 0, nr = 0;
+            for (int c = 0; c < oldCh; c++) {
+                if (c % 2 == 0) { sl += s[c]; nl++; } else { sr += s[c]; nr++; }
+            }
+            d[0] = PcmClampRound(nl ? (double)sl / nl : 0.0);
+            d[1] = PcmClampRound(nr ? (double)sr / nr : 0.0);
+        } else if (oldCh == 1) {
+            for (int c = 0; c < newCh; c++) d[c] = s[0];
+        } else if (oldCh == 2) {
+            for (int c = 0; c < newCh; c++) d[c] = s[c % 2];
+        } else {
+            for (int c = 0; c < newCh; c++) d[c] = s[c % oldCh];
+        }
+    }
+    return out;
+}
+
+static std::vector<int16_t> ResamplePcmFrames(const std::vector<int16_t>& src, size_t srcFrames, int ch,
+                                               int oldSr, int newSr, size_t outFrames) {
+    std::vector<int16_t> out(outFrames * (size_t)ch);
+    if (srcFrames == 0) return out;
+    if (srcFrames == 1) {
+        for (size_t j = 0; j < outFrames; j++)
+            for (int c = 0; c < ch; c++) out[j * (size_t)ch + c] = src[c];
+        return out;
+    }
+    double ratio = (double)oldSr / (double)newSr;
+    for (size_t j = 0; j < outFrames; j++) {
+        double pos = (double)j * ratio;
+        size_t i1 = (size_t)floor(pos);
+        if (i1 >= srcFrames) i1 = srcFrames - 1;
+        double f = pos - (double)i1;
+        size_t im1 = i1 > 0 ? i1 - 1 : 0;
+        size_t ip1 = i1 + 1 < srcFrames ? i1 + 1 : srcFrames - 1;
+        size_t ip2 = i1 + 2 < srcFrames ? i1 + 2 : srcFrames - 1;
+        for (int c = 0; c < ch; c++) {
+            double p0 = src[im1 * (size_t)ch + c], p1 = src[i1 * (size_t)ch + c];
+            double p2 = src[ip1 * (size_t)ch + c], p3 = src[ip2 * (size_t)ch + c];
+            double v = 0.5 * ((2.0 * p1) + (-p0 + p2) * f +
+                              (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f * f +
+                              (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * f * f * f);
+            out[j * (size_t)ch + c] = PcmClampRound(v);
+        }
+    }
+    return out;
+}
+
+static bool ChangeAudioFormat(int newSr, int newCh, std::wstring& msg) {
+    if (newSr < 8000 || newSr > 192000 || newSr % 1000 != 0) {
+        msg = L"采样率必须是 8000 ~ 192000 之间、且为 1000 整数倍（1 帧 = 1 ms）。"; return false;
+    }
+    if (newCh < 1 || newCh > 8) { msg = L"声道数必须是 1 ~ 8。"; return false; }
+    int oldSr = (int)g.audio.sampleRate, oldCh = (int)g.audio.channels;
+    if (oldSr == newSr && oldCh == newCh) { msg = L"采样率和声道数都没有变化。"; return false; }
+
+    HaltPlayback();
+    CommitAllEdits();
+    int newN = 1024, newHop = newSr / 1000;
+    ac_frame_params(newSr, &newN, &newHop);
+
+    if (g.nFrames <= 0 || g.audio.pcm.empty()) {
+        // 空音频：只改默认格式，不产生任何帧
+        g.audio.sampleRate = (UINT32)newSr;
+        g.audio.channels = (UINT32)newCh;
+        g.audio.pcm.clear();
+        g.sr = newSr; g.frameLen = newN; g.hop = newHop;
+        g.frames.clear(); g.comps.clear(); g.compOffsets.assign(1, 0);
+        g.nFrames = 0; g.framesReady = 0;
+        g.playerOK = false; g.curTime = 0.0;
+        PcmFp128 h = PcmFpCompute(g.audio.pcm, newCh);
+        g.fpA = h.a; g.fpB = h.b;
+        g.selComp = -1; g.selCompFrame = -1; g.selA = g.selB = -1;
+        HistoryPush(L"修改音频格式");
+        ClampScroll(); ClampVScroll(); UpdateScrollBars();
+        if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+        return true;
+    }
+
+    long long outSamples = (long long)g.nFrames * (long long)newHop * (long long)newCh;
+    if (outSamples > 120000000LL) {
+        msg = L"目标格式需要的 PCM 内存超过约 240 MB，已取消（请降低采样率 / 声道数或缩短音频）。"; return false;
+    }
+    size_t srcFrames = (size_t)g.nFrames * (size_t)g.hop;
+    if (srcFrames > g.audio.pcm.size() / (size_t)oldCh) srcFrames = g.audio.pcm.size() / (size_t)oldCh;
+    size_t outFrames = (size_t)g.nFrames * (size_t)newHop;
+
+    std::vector<int16_t> chd;
+    const std::vector<int16_t>* src = &g.audio.pcm;
+    if (oldCh != newCh) {
+        chd = ConvertPcmChannels(g.audio.pcm, srcFrames, oldCh, newCh);
+        src = &chd;
+    }
+    std::vector<int16_t> out;
+    if (oldSr != newSr) out = ResamplePcmFrames(*src, srcFrames, newCh, oldSr, newSr, outFrames);
+    else out = *src;   // 仅改声道（chd 已按新声道排好）
+
+    g.audio.pcm.swap(out);
+    g.audio.sampleRate = (UINT32)newSr;
+    g.audio.channels = (UINT32)newCh;
+    AnalyzeAudio();       // 按新采样率 / 声道重新分析逐帧频谱与分量
+    g.playerOK = OpenPlayer();
+    g.selComp = -1; g.selCompFrame = -1; g.selA = g.selB = -1;
+    if (g.nFrames > 0) {
+        double dur = g.audio.Duration();
+        if (g.curTime > dur) g.curTime = dur;
+        if (g.curTime < 0.0) g.curTime = 0.0;
+    } else g.curTime = 0.0;
+    PcmFp128 h = PcmFpCompute(g.audio.pcm, newCh);
+    g.fpA = h.a; g.fpB = h.b;
+    HistoryPush(L"修改音频格式");
+    ClampScroll(); ClampVScroll(); UpdateScrollBars();
+    if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
+    return true;
+}
+
+static void OpenAudioFormatDialog() {
+    if (!EditReady()) return;
+    CommitAllEdits();
+    EditDlgCtx ctx;
+    ctx.kind = 3;
+    ctx.hintH = 96;
+    ctx.title = L"音频格式（采样率 / 声道数）";
+    ctx.hint = L"整段重采样 / 改声道，时长不变，可 Ctrl+Z 撤销。\n采样率 8000~192000 且为 1000 整数倍（1 帧 = 1 ms）；声道 1~8。\nWAV 保留当前格式；MP3 按 32/44.1/48 kHz 双声道。\nM4A 按 AAC 支持的采样率与 1 / 2 声道输出。";
+    ctx.labels.push_back(L"采样率（Hz）"); ctx.vals.push_back(DlgFmt(L"%u", (unsigned)g.audio.sampleRate));
+    ctx.labels.push_back(L"声道数（1~8）"); ctx.vals.push_back(DlgFmt(L"%u", (unsigned)g.audio.channels));
+    if (!RunEditDialog(g.hwnd, ctx)) return;
+    int nsr = ctx.ri, nch = (int)ctx.r2;
+    std::wstring msg;
+    if (!ChangeAudioFormat(nsr, nch, msg)) {
+        if (g.hwnd) MessageBoxW(g.hwnd, msg.c_str(), L"音频格式", MB_OK | MB_ICONINFORMATION);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4135,10 +4415,14 @@ static void SyncClientSize(HWND hwnd) {
             x = g.rcBtnIns.left - 4;
             g.rcBtnComp.right = x; g.rcBtnComp.left = x - 64;
             g.rcBtnComp.top = top; g.rcBtnComp.bottom = bot;
+            x = g.rcBtnComp.left - 4;
+            g.rcBtnFmt.right = x; g.rcBtnFmt.left = x - 76;
+            g.rcBtnFmt.top = top; g.rcBtnFmt.bottom = bot;
         } else {
             memset(&g.rcBtnComp, 0, sizeof(g.rcBtnComp));
             memset(&g.rcBtnIns, 0, sizeof(g.rcBtnIns));
             memset(&g.rcBtnLoud, 0, sizeof(g.rcBtnLoud));
+            memset(&g.rcBtnFmt, 0, sizeof(g.rcBtnFmt));
         }
     }
 }
@@ -4158,7 +4442,9 @@ static const HelpLine kHelpLines[] = {
     { 1, RGB(212, 224, 238), L"输入框通用 — 主页面的倍速框、曲线单位 n 框，以及弹窗里的频率 / 强度 / 插帧数 / 响度 dB 输入框都是同一款自绘输入框（行为完全一样，见上面倍速那段的说明）。输入框编辑中会屏蔽所有页面级快捷键（Ctrl+C/V/S/Z、Shift+=、M/N/F 等不会误触发），字符可正常输入。本程序窗口禁用输入法（相当于自动切成英文键盘）：直接打数字、小数点即可；频率 / 强度 / 响度框里还可以打负号" },
     { 0, RGB(0, 0, 0), L"" },
 { 0, RGB(125, 211, 252), L"【编辑模式（Ctrl + E，或点状态栏“编辑模式”按钮）】" },
-    { 1, RGB(212, 224, 238), L"进入编辑 — 所有音频编辑只在编辑模式下有效。进入后状态栏“编辑模式”按钮变黄、页眉换成编辑快捷键提示，状态栏出现 [改分量…] [插无声…] [改响度…] 三个按钮；所有修改都在独立弹窗里进行，主页面不放修改输入框。再按 Ctrl + E 或点按钮退出（取消所有选择）。非编辑模式下编辑快捷键全部不响应" },
+    { 1, RGB(212, 224, 238), L"进入编辑 — 所有音频编辑只在编辑模式下有效。进入后状态栏“编辑模式”按钮变黄、页眉换成编辑快捷键提示，状态栏出现 [改分量…] [插无声…] [改响度…] [音频格式…] 四个按钮；所有修改都在独立弹窗里进行，主页面不放修改输入框。再按 Ctrl + E 或点按钮退出（取消所有选择）。非编辑模式下编辑快捷键全部不响应" },
+    { 1, RGB(212, 224, 238), L"从零制作音频 — 未打开文件时的空音频（0 帧）也可以按 Ctrl + E 进入编辑模式：可先用 [音频格式…] 修改默认采样率 / 声道数（初始 44000 Hz 单声道），再用 [插无声…] / Shift + Insert 从第 1 帧开始插入无声帧，再用 Insert 给某一帧加频率分量、Enter 改数值、Ctrl + L 改响度；或按 Ctrl + I 直接插入一个音频文件作为起点。建立帧后 [保存] / [另存为…] 自动出现" },
+    { 1, RGB(212, 224, 238), L"音频格式（采样率 / 声道数）— 编辑模式下点状态栏 [音频格式…] 按钮，在弹窗里填采样率（8000 ~ 192000，且必须是 1000 的整数倍，因为本程序固定 1 帧 = 1 ms、hop = 采样率 / 1000）和声道数（1 ~ 8，1 = 单声道、2 = 立体声）。确定后整段音频按原帧数重采样（Catmull-Rom 三次插值，时长不变）并转换声道（多声道→单声道取平均，多声道→立体声按奇偶声道混成左右，单声道→多声道复制到各声道），随后自动重新分析所有帧的频谱与分量、重建播放器；空音频只改默认格式，不产生帧。整个操作是一步撤销（Ctrl+Z 同时还原 PCM、采样率、声道数、分析与播放器），* 会随格式变化出现 / 消失。保存时 WAV 原样保留当前采样率与声道；MP3 编码器按 32 / 44.1 / 48 kHz 双声道输出，M4A 按 AAC 支持的采样率与 1 / 2 声道输出（不支持的格式会在导出时自动转换）" },
     { 1, RGB(212, 224, 238), L"选择原则 — 选什么都按住 Ctrl，且只在编辑模式里有效。同一时刻只选一种东西：一个频率分量，或者一段帧" },
     { 1, RGB(212, 224, 238), L"选分量 — Ctrl + 左键点“选中帧频谱”里的某根竖条：选中这个频率分量（黄色描边）；点空白处取消选中" },
     { 1, RGB(212, 224, 238), L"选一帧 — Ctrl + 左键点主导频率 / 加权近似频率 / 响度条：选中指针所在的那一帧（按住拖动可换帧）" },
@@ -4169,14 +4455,14 @@ static const HelpLine kHelpLines[] = {
     { 1, RGB(212, 224, 238), L"复制帧 — Ctrl + C：复制选中的一段帧（没选区就是当前帧）；复制成功后自动把刚复制的这段内容选中（黄色边条标出）" },
     { 1, RGB(212, 224, 238), L"粘贴帧 — Ctrl + V：把上次复制的帧插到当前帧之后（可重复粘贴）" },
     { 1, RGB(212, 224, 238), L"删除帧 — Ctrl + Delete：删除选中的一段帧（没选区就删当前帧），至少保留 1 帧" },
-    { 1, RGB(212, 224, 238), L"插无声帧 — Shift + Insert（或点 [插无声…] 按钮）：打开“插入无声帧”弹窗，填帧数确定后在当前帧后插入这么多无声帧（1 帧 = 1 ms，无频率分量、响度最低），插完光标停在新插入的第一帧" },
-    { 1, RGB(212, 224, 238), L"插音频文件 — Ctrl + I：选一个音频文件（mp3 / wav / m4a / flac 等），把它的全部音频插到当前帧之后；自动转成当前曲子的采样率和声道数（声道多了取前几路、少了重复末声道，采样率不同用线性插值重采样），按 1 ms 对齐并做好 FFT 分析" },
+    { 1, RGB(212, 224, 238), L"插无声帧 — Shift + Insert（或点 [插无声…] 按钮）：打开“插入无声帧”弹窗，填帧数确定后在当前帧后插入这么多无声帧（空音频则从第 1 帧开始；1 帧 = 1 ms，无频率分量、响度最低），插完光标停在新插入的第一帧" },
+    { 1, RGB(212, 224, 238), L"插音频文件 — Ctrl + I：选一个音频文件（mp3 / wav / m4a / flac 等），把它的全部音频插到当前帧之后（空音频则作为整段音频从第 1 帧开始）；自动转成当前曲子的采样率和声道数（声道多了取前几路、少了重复末声道，采样率不同用线性插值重采样），按 1 ms 对齐并做好 FFT 分析" },
     { 1, RGB(212, 224, 238), L"改变响度 — 编辑模式下按 Ctrl + L 或点状态栏 [改响度…] 按钮，打开“改变响度”弹窗：填起始帧、结束帧（都包含，1 帧 = 1 ms）和 dB 变化量（+ 更响 / − 更轻，范围 −60 ~ +24），弹窗里有 [填入当前帧] [填入选区] [填入全曲] 三个快捷按钮；确定后立即作用于播放，逐帧响度 / 峰值 / 主导与加权频率实时更新；削波或接近静音的帧会按新 PCM 精确重算。每次操作是一步撤销（Ctrl+Z 回到原样），* 标识按 PCM 指纹判断（改回原样自动消失）；保存后文件自然包含改动" },
     { 1, RGB(212, 224, 238), L"改完的效果 — 改分量后这一帧的 PCM 会用新分量重新合成（每个分量按 10^(dB/20)·sin(2πf·j/sr) 叠加，长度 1 帧 = 1 ms），再更新响度、主导频率（最强，平局取较大频率）和加权近似频率，播放听到的就是改后的这一帧；插 / 删 / 粘贴后播放器按新 PCM 重建，光标移到受影响的第一帧，没手动缩放过时视图自动适应新长度" },
     { 0, RGB(0, 0, 0), L"" },
     { 0, RGB(125, 211, 252), L"【文件 · 撤销 / 重做 · 另存 · * 标识】" },
-    { 1, RGB(212, 224, 238), L"撤销 / 重做 — Ctrl + Z 撤销上一次编辑（改 / 加 / 删分量、改变响度、插无声帧、插音频文件、粘贴、删帧 各算一步）；Ctrl + Shift + Z（或 Ctrl + Y）重做；连续撤销可退回刚打开文件时的原始状态。历史合计超过 512 MB 时丢弃最老的非根快照（原始状态永远保留），最多 40 步。只在编辑模式下有效" },
-    { 1, RGB(212, 224, 238), L"打开新文件 — Ctrl + O：另开一个音频文件。当前音频已被编辑过（页眉有 *）时会先问：是 = 先保存当前文件（无法直接写回时会提示另存为）再打开；否 = 不保存直接打开；取消 = 什么都不做。新文件加载完成后视图回到全曲、不保留旧文件的撤销历史" },
+    { 1, RGB(212, 224, 238), L"撤销 / 重做 — Ctrl + Z 撤销上一次编辑（改 / 加 / 删分量、改变响度、插无声帧、插音频文件、粘贴、删帧 各算一步）；Ctrl + Shift + Z（或 Ctrl + Y）重做；连续撤销可退回刚打开文件时的原始状态。历史合计超过 512 MB 时丢弃最老的非根快照（原始状态永远保留），最多 40 步。编辑完成后即使退出编辑模式，Ctrl+Z / Ctrl+Y 仍可使用" },
+    { 1, RGB(212, 224, 238), L"打开新文件 — 启动时默认是一个空音频（0 帧），不会强制弹文件选择框；按 Ctrl + O 选择一个音频文件。当前音频已被编辑过（页眉有 *）时会先问：是 = 先保存当前文件（无法直接写回时会提示另存为）再打开；否 = 不保存直接打开；取消 = 什么都不做。新文件加载完成后视图回到全曲、不保留旧文件的撤销历史；打开失败也会回到空音频，可重新选择" },
     { 1, RGB(212, 224, 238), L"保存 / 另存为 — 状态栏有 [保存]（Ctrl+S）和 [另存为…] 两个按钮。Ctrl+S / [保存]：当前打开的是 WAV / MP3 / M4A 时原地保存回这个文件（未创建文件时弹出另存为创建并保存），保存成功后 * 消失；无法直接写回的格式会提示另存为。另存为只有按钮、没有快捷键（WAV / MP3 / M4A）：把当前项目另存到另一个文件，另存完成后仍保持原打开文件与修改状态，不切换文件，也不弹“另存成功”提示" },
     { 1, RGB(212, 224, 238), L"* 标识 — 页眉文件名后面和窗口标题里的 * 表示当前音频已经不同于“根音频”（最初打开的那个文件）：做过任何编辑就会出现，全部撤销回原始状态后自动消失" },
     { 1, RGB(212, 224, 238), L"关闭窗口 — 点右上角 × 或按 Alt + F4 时和 Ctrl + O 一样先检查：当前音频已编辑（有 *）且未保存时弹出提示：是 = 先保存当前文件，存好后关闭；否 = 不保存直接关闭；取消 = 不关闭。没有编辑过（无 *）则直接关闭，不再多问" },
@@ -4413,6 +4699,50 @@ static void OpenHelp() {
     SetFocus(g.helpWnd);
 }
 
+// 启动默认 / 加载失败时回到“空音频”：一帧都没有，不弹文件选择框，用户随时可按 Ctrl+O 打开
+static void InitEmptyAudioState() {
+    HaltPlayback();
+    g.player.Close();
+    g.playerOK = false;
+    g.playing = false; g.paused = false; g.dragging = false; g.dragMode = 0;
+    g.speedBox.editing = false; g.nBox.editing = false;
+    g.freqBox.editing = false; g.dbBox.editing = false; g.insBox.editing = false; g.loudBox.editing = false;
+    g.audio = AudioData();
+    g.frames.clear();
+    g.comps.clear();
+    g.compOffsets.clear();
+    g.nFrames = 0;
+    g.framesReady = 0;
+    g.loadStage = 2;
+    g.loadPermille = 1000;
+    g.loadOk = true;
+    g.loadErr.clear();
+    // 空音频也有确定的默认格式（44000 Hz 单声道，1000 的整数倍 → 严格 1000 帧/秒），
+    // 这样从零插入无声帧 / 音频文件时无需先打开文件；用户可在“音频格式…”中修改
+    int nN = 1024, nHop = 44;
+    ac_frame_params(44000, &nN, &nHop);
+    g.sr = 44000; g.frameLen = nN; g.hop = nHop;
+    g.audio.sampleRate = 44000;
+    g.audio.channels = 1;
+    g.audio.pcm.clear();
+    g.compOffsets.assign(1, 0);
+    g.curTime = 0.0;
+    g.zoom = 1.0; g.scrollFrame = 0.0; g.vScroll = 0;
+    g.autoFollow = false; g.userZoomed = false;
+    g.selComp = -1; g.selCompFrame = -1; g.selA = g.selB = -1;
+    g.clip = FrameClip();
+    g.editMode = false;
+    g.importedPaths.clear();
+    g.modified = false;
+    g.filePath.clear();
+    g.fileName = L"空音频";
+    g.statusScroll = 0;
+    g.histIdx = 0;
+    g.history.clear();
+    HistoryInit();
+    UpdateWindowTitle();
+}
+
 // ---------------------------------------------------------------------------
 // 10. 主窗口过程
 // ---------------------------------------------------------------------------
@@ -4484,7 +4814,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else {
             std::wstring msg = g.loadErr.empty() ? std::wstring(L"加载失败。") : g.loadErr;
             MessageBoxW(hwnd, msg.c_str(), L"音频分析器", MB_ICONERROR);
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            InitEmptyAudioState();             // 打开失败不退出，回到空音频，可继续重新选择文件
+            FitView(); UpdateScrollBars();
+            InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     }
@@ -4578,9 +4910,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (ctrl && wp == 'S') { DoSave(); return 0; }                 // Ctrl+S：保存当前文件（未创建则创建并保存）
         if (ctrl && wp == 'O') { DoOpenNewFile(); return 0; }         // v9：打开新音频文件
         if (ctrl && wp == 'Z') { if (shift) DoRedo(); else DoUndo(); return 0; }   // 撤销 / 重做
+        if (ctrl && wp == 'Y') { DoRedo(); return 0; }                            // 重做的别名（非编辑模式也可用）
         if (g.editMode) {
             // ---- v8：编辑模式下的编辑快捷键（都先停声、提交输入框） ----
-            if (ctrl && wp == 'Y')       { DoRedo(); return 0; }               // 重做的别名
             if (ctrl && wp == 'A')       {                                      // 全选所有帧
                 g.selComp = -1; g.selCompFrame = -1;
                 if (g.nFrames > 0) { g.selA = 0; g.selB = g.nFrames - 1; }
@@ -4737,6 +5069,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (PtInRect(&g.rcBtnComp, pt)) { ReleaseDC(hwnd, dc); OpenCompEditDialog(false); return 0; }
             if (PtInRect(&g.rcBtnIns, pt))  { ReleaseDC(hwnd, dc); OpenInsertSilentDialog(); return 0; }
             if (PtInRect(&g.rcBtnLoud, pt)) { ReleaseDC(hwnd, dc); OpenLoudEditDialog(); return 0; }
+            if (PtInRect(&g.rcBtnFmt, pt))  { ReleaseDC(hwnd, dc); OpenAudioFormatDialog(); return 0; }
         }
         // 2.6) 编辑模式：选中帧频谱标题带右侧的三个输入框（频率 / 强度 / 插帧数）
         SpecEditLayout(v);
@@ -5099,18 +5432,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
         LocalFree(argv);
     }
 
-    if (inPath.empty()) {
-        wchar_t buf[MAX_PATH] = L"";
-        OPENFILENAMEW ofn;
-        memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = L"音频文件 (*.mp3;*.wav;*.m4a;*.wma)\0*.mp3;*.wav;*.m4a;*.wma\0所有文件 (*.*)\0*.*\0";
-        ofn.lpstrFile = buf;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
-        ofn.lpstrTitle = L"选择要分析的音频文件";
-        if (!GetOpenFileNameW(&ofn)) return 0;
-        inPath = buf;
+    if (dump && inPath.empty()) {
+        ConsolePrint("missing input\n");
+        return 1;
     }
 
     if (dump) {
@@ -5135,9 +5459,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
         return ok ? 0 : 2;
     }
 
-    // ---- 界面模式：先把窗口立起来，再让后台线程解码 + 分析 ----
-    g.filePath = inPath;
-    g.fileName = BaseName(inPath);
+    // ---- 界面模式：无参数启动时显示空音频（不强制选文件），之后可随时 Ctrl+O 打开；有参数则直接加载 ----
+    if (inPath.empty()) {
+        InitEmptyAudioState();
+    } else {
+        g.filePath = inPath;
+        g.fileName = BaseName(inPath);
+    }
 
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
@@ -5172,14 +5500,15 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     g.curH = cr.bottom - cr.top;
     g.vScroll = 0;
     FitView();
+    if (g.nFrames <= 0) { g.zoom = 1.0; g.scrollFrame = 0.0; }
     UpdateScrollBars();
 
     ShowWindow(hwnd, nShow ? nShow : SW_SHOW);
     UpdateWindow(hwnd);
 
-    // 窗口已经显示出来了，这时才开线程干活
+    // 窗口已经显示出来了，这时才开线程干活（空音频不启动加载线程）
     g_loadGen = 0;
-    {
+    if (!inPath.empty()) {
         LoadParams* lp = new LoadParams();
         lp->path = inPath; lp->gen = 0;
         g.loader = CreateThread(nullptr, 0, LoadThreadProc, lp, 0, nullptr);
@@ -5188,14 +5517,16 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
             std::wstring err;
             if (!DecodeAudio(inPath.c_str(), g.audio, err)) {
                 MessageBoxW(hwnd, err.c_str(), L"音频分析器", MB_ICONERROR);
-                DestroyWindow(hwnd);
-                return 1;
+                InitEmptyAudioState();
+                FitView(); UpdateScrollBars();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else {
+                AnalyzeAudio();
+                g.playerOK = OpenPlayer();
+                FitView();
+                UpdateScrollBars();
+                HistoryInit();
             }
-            AnalyzeAudio();
-            g.playerOK = OpenPlayer();
-            FitView();
-            UpdateScrollBars();
-            HistoryInit();
         }
     }
 
